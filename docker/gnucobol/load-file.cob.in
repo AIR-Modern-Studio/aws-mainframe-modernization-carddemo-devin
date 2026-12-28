@@ -1,0 +1,73 @@
+identification division.
+program-id. load-file.
+environment division.
+input-output section.
+file-control.
+    select input-file assign to INPUTFILE
+        organization is line sequential
+        file status is input-status.
+    select output-file assign to OUTPUTFILE
+        organization is @ORGANIZATION@
+        @KEYS@
+        file status is output-status.
+data division.
+file section.
+fd input-file
+    record varying from 0 to 501 depending on input-length.
+01 input-record pic x(501).
+fd output-file.
+>>source format fixed
+       copy "@COPYBOOK@.cpy".
+       >>source format free
+working-storage section.
+01 input-status pic xx.
+01 output-status pic xx.
+01 input-length binary-long.
+01 record-count pic 9(9) value 0.
+procedure division.
+    open input input-file
+    if input-status not = "00"
+        perform fail-input
+    end-if
+    open output output-file
+    if output-status not = "00"
+        perform fail-output
+    end-if
+    perform until input-status = "10"
+        read input-file
+        evaluate input-status
+            when "10" continue
+            when "00"
+                if input-length not = length of @RECORD@
+                    and input-length not = @SHORT-LENGTH@
+                    display "invalid record length: " input-length
+                        upon stderr
+                    stop run returning 1
+                end-if
+                move input-record(1:input-length) to @RECORD@
+                write @RECORD@
+                if output-status not = "00" and not = "02"
+                    perform fail-output
+                end-if
+                add 1 to record-count
+            when other perform fail-input
+        end-evaluate
+    end-perform
+    close input-file
+    if input-status not = "00"
+        perform fail-input
+    end-if
+    close output-file
+    if output-status not = "00"
+        perform fail-output
+    end-if
+    display record-count
+    stop run returning 0.
+
+fail-input.
+    display "input file status: " input-status upon stderr
+    stop run returning 1.
+
+fail-output.
+    display "output file status: " output-status upon stderr
+    stop run returning 1.
