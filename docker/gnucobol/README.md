@@ -1,87 +1,41 @@
-# CardDemo on Docker/Linux
+# Guia técnico: CardDemo com GnuCOBOL no Docker
 
-Run from the repository root. The image uses Ubuntu 22.04, GnuCOBOL 3.1
-and its Berkeley DB indexed-file handler. It does not require Hercules or z/OS.
+Este container faz parte da branch alternativa de demonstração e não deve ser integrado à `main`. O [README principal da branch](../../README.md) descreve os pré-requisitos, os controles do terminal e a situação de cada um dos 14 fontes COBOL sem CICS. Execute os comandos abaixo na raiz do repositório.
 
-```sh
-docker build --progress=plain -t carddemo-gnucobol:local -f docker/gnucobol/Dockerfile .
+## Construir e executar
+
+```bash
+docker build -t carddemo-gnucobol:local -f docker/gnucobol/Dockerfile .
 docker run -it --rm carddemo-gnucobol:local
 docker run --rm carddemo-gnucobol:local batch
 docker run --rm carddemo-gnucobol:local test
 ```
 
-## Interactive terminal
+- **Terminal:** use pelo menos **80 × 24**. Na tela `CC00` / `COSGN00C`, digite `USER0001` (menu `COMEN01`) ou `ADMIN001` (menu `COADM01`), pressione **Tab**, digite `PASSWORD` e pressione **Enter**. A opção **90** de ambos os menus executa a suíte batch. **F7/F8** percorrem listas e **F3** volta ou, na tela de login, sai.
+- **Batch:** executa `CBCUS01C`, `CBACT01C`, `CBACT02C`, `CBACT03C` e `CBTRN01C`, na ordem. Também é possível selecionar jobs, por exemplo com `batch CBCUS01C CBACT01C`. Sem terminal e sem argumentos, o container também executa a suíte batch.
+- **Teste:** verifica a carga dos arquivos, as saídas, os códigos de retorno e casos de erro; termina com `Batch smoke checks passed` quando passa.
 
-Use a terminal of at least 80 columns by 24 rows. With `-it`, the container
-opens the 3270-style CardDemo sign-on (`CC00` / `COSGN00C`). Type the demo
-user ID, press **Tab**, type the password, then press **Enter**:
+Para preservar os arquivos e logs, indique um diretório gravável no container com `CARDDEMO_OUTPUT`:
 
-| User ID | Password | Menu |
-| --- | --- | --- |
-| `USER0001` | `PASSWORD` | Main Menu (`COMEN01`) |
-| `ADMIN001` | `PASSWORD` | Admin Menu (`COADM01`) |
+```bash
+mkdir -p out
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD/out:/out" -e CARDDEMO_OUTPUT=/out \
+  carddemo-gnucobol:local batch
+```
 
-In the Main Menu, select **1** for Account View, **3** for Credit Card List,
-or **6** for Transaction List. In Account View, try account number
-`00000000001`. In the Admin Menu, use **1** for User List or **91** to
-switch to the Main Menu. Both menus have **90** to run the GnuCOBOL batch
-suite and see its status. Use **F7/F8** or **Page Up/Page Down** to page
-through lists and **F3** (PF3) or **Esc** to go back. From sign-on, **F3**
-exits the container.
+Cada execução cria um subdiretório `out/carddemo.*` no host. O inventário de módulos e um exemplo de execução direta com `cobcrun` estão no [README principal](../../README.md#inventário-os-14-fontes-cobol-sem-cics).
 
-The terminal is a local, read-only Python curses adaptation. It reads the
-repository's ASCII fixtures and demo user records from `app/jcl/DUSRSECJ.jcl`.
-The symbols on the screen are the original CardDemo transaction, program,
-and map names; they are not running in CICS. This image does not listen on
-a TN3270 port.
+## Dados, compatibilidade e testes do terminal
 
-To verify the terminal from the host, run the PTY smoke test (requires
-`tmux`) and the fixture-parser unit tests:
+- A imagem usa Ubuntu 22.04, GnuCOBOL 3.1 e Berkeley DB. O loader usa os copybooks originais para o tamanho dos registros e as chaves, aceita arquivos ASCII com CRLF, preenche com espaços os registros mais curtos de referência cruzada e preserva os sinais dos campos decimais zonados.
+- O runner grava as transações diárias como registros sequenciais de 350 bytes, cria o índice inicial de transações com o registro IBM037 de `AWS.M2.CARDDEMO.DALYTRAN.PS.INIT` e mapeia os nomes DD para caminhos locais por meio de `DD_*`. Os arquivos BDB não são imagens VSAM.
+- O teste batch confere 50 chaves distintas nos arquivos de clientes, contas, cartões e referências cruzadas e 300 transações diárias. As rotinas de clientes e referências cruzadas exibem cada registro duas vezes. `COBDATFT` implementa as operações de formato de data do utilitário assembler; no lugar de um abend do z/OS, `CEE3ABD` encerra com código 12.
+- A interface em Python/curses lê os dados de demonstração ASCII e os usuários de `app/jcl/DUSRSECJ.jcl`. É somente leitura e usa os nomes das telas originais, mas não executa CICS, BMS ou TN3270. JES/JCL, GDGs e utilitários do z/OS também não são executados pelo container.
 
-```sh
+Para testar a navegação em um pseudoterminal (requer `tmux` no host) e o leitor de dados dentro do container:
+
+```bash
 bash docker/gnucobol/test-terminal.sh carddemo-gnucobol:local
 docker run --rm --entrypoint python3 carddemo-gnucobol:local -B docker/gnucobol/test_ui.py
 ```
-
-## Batch
-
-Without a terminal, running the image with no arguments still runs the
-batch suite. With `batch`, the runner loads the fixtures and runs `CBCUS01C`,
-`CBACT01C`, `CBACT02C`, `CBACT03C`, and `CBTRN01C`. Pass one or more of
-those names after `batch` to select jobs. Each run prints loader counts, job return codes
-and its work directory. It stops on a load or job error. To keep the BDB
-files, account outputs and per-job logs, mount an output directory:
-
-```sh
-mkdir -p carddemo-output
-docker run --rm --user "$(id -u):$(id -g)" \
-  -v "$PWD/carddemo-output:/output" -e CARDDEMO_OUTPUT=/output \
-  carddemo-gnucobol:local batch CBCUS01C CBACT01C
-```
-
-The loader uses the original copybooks for the fixed-width records and keys.
-It loads the nine ASCII fixtures (including CRLF input), pads the shorter
-card cross-reference records with spaces, and preserves the zoned-decimal
-sign bytes. The daily transaction file is written as 350-byte sequential
-records; the initial transaction index is seeded from the single IBM037
-record in `AWS.M2.CARDDEMO.DALYTRAN.PS.INIT`. The runner maps the mainframe
-DD names to local paths via `DD_*`. The BDB files are not VSAM disk images.
-
-The smoke checks verify 50 distinct records in each of the customer, account,
-card and cross-reference jobs and 300 transaction records in `CBTRN01C`.
-The customer and cross-reference programs each display every record twice.
-`CBTRN01C` reads transactions and looks up accounts; it does not post them.
-`COBDATFT` mirrors the assembler's date-format operations, and the local
-`CEE3ABD` shim exits with status 12 rather than performing a z/OS abend.
-
-## Scope and known gaps
-
-- Eleven of the fourteen non-CICS sources build. `CBEXPORT` and `CBIMPORT`
-  fail on the indexed key `EXPORT-SEQUENCE-NUM`; `CBSTM03A` fails on
-  `CUSTREC.cpy`. The image reports those known failures and fails its build
-  on other compilation errors.
-- The additional compiled sources `CBACT04C`, `CBTRN02C`, `CBTRN03C`,
-  `CBSTM03B`, `COBSWAIT`, and `CSUTLDTC` are not validated jobs in this runner.
-  The `MVSWAIT` and `CEEDAYS` dependencies are not provided.
-- This is not a JES/JCL runner. Job streams, GDGs, z/OS
-  utilities, and online CICS/BMS/TN3270 execution are out of scope.
